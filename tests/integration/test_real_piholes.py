@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from twinhole import config, dnsprobe, lookup
+from twinhole import config, dnsprobe, hardware, lookup
 from twinhole.alerts import AlertManager
 from twinhole.history import History
 from twinhole.monitor import Monitor
@@ -230,3 +230,11 @@ async def test_settings_compare_on_real_config(piholes):
     finally:
         await sec._request("PATCH", "/config", json={"config": {"dns": {"cache": {"size": size}}}})
         await sec._settle()
+
+
+async def test_hardware_and_adlist_readings(piholes):
+    for p in piholes:
+        hw = hardware.readings(await p.system(), await p.sensors(), await p.messages())
+        assert hw["uptime"] > 0 and hw["load_pct"] is not None and 0 < hw["memory_pct"] < 100
+        for entry in await p.lists():
+            assert {"status", "number", "abp_entries", "enabled"} <= set(entry)
