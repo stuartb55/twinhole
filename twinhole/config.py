@@ -39,6 +39,8 @@ class Settings:
     fail_threshold: int = 2
     blocking_grace: int = 10 * 60
     gravity_max_age: int = 8 * 86400
+    gravity_gap_percent: int = 5
+    cpu_temp_max: int = 80
     drift_grace: int = 60 * 60
     auto_sync: bool = False
     auto_sync_max_deletes: int = 5
@@ -121,6 +123,8 @@ def load(env: Mapping[str, str] = os.environ) -> Settings:
         fail_threshold=_int(env, "FAIL_THRESHOLD", 2),
         blocking_grace=_int(env, "BLOCKING_GRACE_MIN", 10) * 60,
         gravity_max_age=_int(env, "GRAVITY_MAX_DAYS", 8) * 86400,
+        gravity_gap_percent=_int(env, "GRAVITY_GAP_PERCENT", 5),
+        cpu_temp_max=_int(env, "CPU_TEMP_MAX", 80),
         drift_grace=_int(env, "DRIFT_GRACE_MIN", 60) * 60,
         auto_sync=_bool(env, "AUTO_SYNC"),
         auto_sync_max_deletes=_int(env, "AUTO_SYNC_MAX_DELETES", 5),

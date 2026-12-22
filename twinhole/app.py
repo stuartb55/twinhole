@@ -22,6 +22,7 @@ from .guard import GuardMiddleware
 from .alerts import URGENT, AlertManager, NoNotifier, Notifier, Ntfy
 from .heartbeat import Heartbeat
 from .history import History
+from .maintenance import Maintenance
 from .monitor import LatestRelease, Monitor, Probe, VersionQuery
 from .pihole import Pihole, PiholeError
 from .services import Editor, GravityRunner, PlanChanged, SyncService
@@ -70,7 +71,8 @@ class Twinhole:
             else:
                 notifier = NoNotifier()
         self.notifier = notifier
-        self.alerts = AlertManager(self.store, notifier, clock)
+        self.maintenance = Maintenance(self.store, clock)
+        self.alerts = AlertManager(self.store, notifier, clock, self.maintenance)
         self.heartbeat = Heartbeat(settings.heartbeat_url, settings.heartbeat_interval, clock, heartbeat_transport)
         self.monitor = Monitor(
             settings, self.piholes, self.alerts, probe, clock, version_query, latest_unbound, self.heartbeat
@@ -161,6 +163,12 @@ class BlockingBody(BaseModel):
     target: str = "both"
     enabled: bool
     minutes: int | None = Field(default=None, ge=1, le=24 * 60)
+
+
+class MaintenanceBody(BaseModel):
+    target: str
+    on: bool = True
+    minutes: int | None = Field(default=None, ge=1, le=7 * 24 * 60)  # none = until ended by hand
 
 
 class GravityBody(BaseModel):
@@ -260,7 +268,11 @@ def create_app(settings: config.Settings | None = None, *, background: bool = Tr
         return {
             "now": int(t.clock()),
             "writes": settings.allow_writes,
-            "piholes": [t.monitor.status[p.id] | {"reliability": reliability(t, p)} for p in t.piholes],
+            "piholes": [
+                t.monitor.status[p.id]
+                | {"reliability": reliability(t, p), "maintenance": t.maintenance.status(p.id)}
+                for p in t.piholes
+            ],
             "alerts": sorted(t.alerts.active.values(), key=lambda a: a["since"]),
             "sync": {k: last[k] for k in ("checked", "summary", "error", "auto")} | {"count": len(last["changes"])},
             "settings": {k: t.settings_check.last[k] for k in ("checked", "error", "differences")},
@@ -494,6 +506,18 @@ def create_app(settings: config.Settings | None = None, *, background: bool = Tr
         await asyncio.gather(*(t.monitor.refresh_blocking(p) for p in t.by_target(body.target)))
         t.spawn(t.monitor.run_cycle())
         return {"results": results}
+
+    @app.post("/api/actions/maintenance")
+    async def maintenance(body: MaintenanceBody) -> dict[str, Any]:
+        require_writes()
+        t = th()
+        targets = t.by_target(body.target)
+        for p in targets:
+            if body.on:
+                t.maintenance.start(p.id, p.name, body.minutes)
+            else:
+                t.maintenance.end(p.id, p.name, "ended from the dashboard")
+        return {"maintenance": {p.id: t.maintenance.status(p.id) for p in targets}}
 
     @app.post("/api/actions/gravity")
     async def gravity_start(body: GravityBody) -> dict[str, Any]:

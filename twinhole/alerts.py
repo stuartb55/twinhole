@@ -17,6 +17,7 @@ from typing import Protocol
 
 import httpx
 
+from .maintenance import Maintenance
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -66,8 +67,15 @@ class _Unsent:
 
 
 class AlertManager:
-    def __init__(self, store: Store, notifier: Notifier, clock: Callable[[], float] = time.time):
+    def __init__(
+        self,
+        store: Store,
+        notifier: Notifier,
+        clock: Callable[[], float] = time.time,
+        maintenance: Maintenance | None = None,
+    ):
         self.store = store
+        self.maintenance = maintenance or Maintenance(store, clock)
         self.notifier = notifier
         self.clock = clock
         self._pending: dict[str, _Pending] = {}
@@ -89,11 +97,18 @@ class AlertManager:
         after_seconds: float = 0,
         recovered_detail: str = "",
     ) -> None:
-        """Record one observation. `bad=None` means "couldn't tell" and changes nothing."""
+        """Record one observation. `bad=None` means "couldn't tell" and changes nothing.
+
+        While its Pi-hole is in maintenance nothing new fires, and a problem has to last its
+        full time again afterwards. An alert that was already sent still gets its recovery.
+        """
         if bad is None:
             return
         now = self.clock()
         if bad:
+            if key not in self.active and self.maintenance.active(pihole):
+                self._pending.pop(key, None)
+                return
             p = self._pending.setdefault(key, _Pending(since=now))
             p.count += 1
             if key in self.active:
