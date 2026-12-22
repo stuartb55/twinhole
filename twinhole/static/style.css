@@ -103,6 +103,11 @@ h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; te
 .reasons.warn, .warn-text { color: var(--warn); } .reasons.bad, .bad-text { color: var(--bad); }
 .outdated { color: var(--warn); font-weight: 600; }
 
+.list-problems { margin: 2px 0 0; padding-left: 18px; }
+.maint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.maint > span { margin-right: auto; }
+.maint.on { border: 0; background: var(--panel-2); border-radius: 8px; padding: 9px 11px; }
+
 .strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 10px 16px; margin-bottom: 14px; }
 .strip-who { display: flex; flex-wrap: wrap; gap: 6px 20px; }
 .strip .who { color: var(--text); display: inline-flex; align-items: center; gap: 6px; }

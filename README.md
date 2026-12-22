@@ -9,9 +9,13 @@ Pi-hole v6 instances, in a single container with a web dashboard.
   Pi-hole (Unbound, say) still recurses, and every hour it checks DNSSEC is being
   validated. The Overview shows each Pi-hole's upstream, its average reply time and
   how much is answered from cache.
+- **Quiet failures:** it also watches each Pi-hole's CPU temperature, load, memory and
+  disk, spots adlists that are empty or no longer download, and checks that both
+  Pi-holes block about the same number of domains.
 - **Alerts:** pushed to an [ntfy](https://ntfy.sh) server, with a matching
   "recovered" message. There are no repeats while a problem lasts, and active alerts
-  survive restarts.
+  survive restarts. [Maintenance mode](#maintenance-mode) silences one Pi-hole while you
+  work on it.
 - **Uptime:** twinhole keeps its own check results, so the Overview shows each
   Pi-hole's uptime over 30 days and its last outage, and History charts DNS reply
   times (cached answers and new lookups).
@@ -44,6 +48,11 @@ Pi-hole v6 instances, in a single container with a web dashboard.
 | DNSSEC not validated (`dnssec-failed.org` resolves when it should fail) | default (3) |
 | Blocking off for more than 10 min | default (3) |
 | Gravity older than 8 days | default (3) |
+| CPU at 80 °C or more for 5 min (where Pi-hole can read the sensor) | default (3) |
+| Pi-hole warns that a disk is nearly full (90% by default) | default (3) |
+| An enabled adlist has no domains, or can't be downloaded and has no earlier copy | default (3) |
+| An adlist couldn't be downloaded, so gravity used its last copy | low (2) |
+| The two Pi-holes' blocked-domain counts are more than 5% apart for more than 1 h | default (3) |
 | A Pi-hole core, web or FTL update is available | low (2) |
 | Secondary out of sync with main for more than 1 h | default (3) |
 | The two Pi-holes' settings differ for more than 1 h | default (3) |
@@ -166,8 +175,8 @@ container after changing `.env`.
 ### Read-only mode
 
 `ALLOW_WRITES=false` (the default) keeps monitoring, history and the sync preview
-working, but refuses Apply, edits, blocking changes and gravity runs. Set it to
-`true` and restart (`docker compose up -d`) to enable them.
+working, but refuses Apply, edits, blocking changes, maintenance mode and gravity
+runs. Set it to `true` and restart (`docker compose up -d`) to enable them.
 
 ### Auto-sync
 
@@ -177,6 +186,21 @@ won't when that looks risky. If a change would delete more than
 `AUTO_SYNC_MAX_DELETES` items (default 5), remove an adlist, or copy a main Pi-hole
 that looks empty, it leaves everything as it is, sends an alert, and waits for you to
 review it on the Sync page. If either Pi-hole can't be read, it does nothing.
+
+### Maintenance mode
+
+Before you update or restart a Pi-hole, press 30 min, 1 hour or "Until I end it" next to
+Maintenance on its Overview card. Until it ends:
+
+- No new alert starts for that Pi-hole. The other one is still watched as usual, and an
+  alert that was already sent still gets its "recovered" message.
+- Failed checks aren't counted, so planned downtime doesn't lower its uptime.
+- The "blocked-domain counts differ" check is skipped.
+
+A timed window ends early once the Pi-hole has gone down, come back and been healthy for
+5 minutes. If something is still wrong when maintenance ends, the alert follows after
+the usual number of failed checks. Maintenance survives a twinhole restart. It needs
+`ALLOW_WRITES=true`, though it changes nothing on the Pi-hole itself.
 
 ### Settings check
 
@@ -218,6 +242,13 @@ again after each round of checks, in order and marked as late, for up to a day.
 
 ## Things worth knowing
 
+- **Disk warnings come from Pi-hole itself.** Its API doesn't report disk use, so twinhole
+  passes on Pi-hole's own warning, which appears when a disk passes `misc.check.disk` (90%
+  by default). Pi-hole keeps that message until you delete it under Tools > Pi-hole
+  diagnosis or restart it, so do that after freeing space to clear the alert.
+- **The CPU temperature is the hottest reading from the CPU's own sensors**, so it can be
+  higher than the one in Pi-hole's web interface. Virtual machines and some
+  containers have no sensor, and then none is shown.
 - **Use IP addresses in `.env`.** A passwordless Pi-hole only answers API requests
   addressed to one of its own names (its IP, `pi.hole`, its host name).
 - **Local DNS and CNAME changes restart Pi-hole's DNS for about a second.** This is
@@ -296,6 +327,9 @@ publishes `latest`; pushing a `v*` tag publishes a versioned image
 | `twinhole/dnsprobe.py` | Real DNS lookups |
 | `twinhole/monitor.py` | 30 s health checks |
 | `twinhole/alerts.py` | Alert state machine and ntfy |
+| `twinhole/maintenance.py` | Maintenance windows |
+| `twinhole/hardware.py` | CPU temperature, load, memory and disk warnings |
+| `twinhole/adlists.py` | Adlist problems and the blocked-domain comparison |
 | `twinhole/history.py` | History import, backfill, daily top lists |
 | `twinhole/sync.py` | Snapshot, diff and apply |
 | `twinhole/lookup.py` | Why a domain is blocked: matching rules and Pi-hole's order |

@@ -15,7 +15,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from . import devices, dnsprobe, releases
+from . import adlists, devices, dnsprobe, hardware, releases
 from .alerts import DEFAULT, LOW, URGENT, AlertManager
 from .config import Settings
 from .heartbeat import Heartbeat
@@ -24,6 +24,9 @@ from .pihole import Pihole, PiholeError
 log = logging.getLogger(__name__)
 
 SLOW_REFRESH = 600  # versions and the IPv6 address change rarely
+HARDWARE_REFRESH = 60  # temperature, load, memory and disk warnings
+HOT_FOR = 300  # the CPU has to stay too hot this long before an alert
+HOT_MARGIN = 5  # and cool this far below the limit to recover, so it doesn't flap
 DEVICE_REFRESH = 300  # the network table is a bigger read than the summary
 RELEASE_REFRESH = 86400  # how often to ask GitHub for the latest Unbound release
 RELEASE_RETRY = 3600  # sooner if that failed
@@ -137,6 +140,9 @@ class Monitor:
         self._recursion_due: dict[str, float] = {}
         self._dnssec_due: dict[str, float] = {}
         self._devices_due: dict[str, float] = {}
+        self._hardware_due: dict[str, float] = {}
+        self._lists_due: dict[str, float] = {}
+        self._lists_gravity: dict[str, int | None] = {}  # the gravity run the list check last saw
         self._active_devices: dict[str, int] = {}
         self._ipv6: dict[str, str | None] = {}
         self._expiry: dict[str, asyncio.Task] = {}
@@ -156,6 +162,8 @@ class Monitor:
                 "blocking_until": None,
                 "gravity": None,
                 "summary": None,
+                "hardware": None,
+                "lists": None,
                 "versions": None,
                 "resolver": {"recursion": None, "dnssec": None, "upstreams": None, "version": None},
             }
@@ -164,6 +172,7 @@ class Monitor:
 
     async def run_cycle(self) -> None:
         await asyncio.gather(*(self._check(p) for p in self.piholes))
+        await self._compare_gravity()
         self.last_cycle = self.clock()
         await self.alerts.flush()
         if self.heartbeat is not None:
@@ -246,6 +255,16 @@ class Monitor:
             except PiholeError as e:
                 log.info("device list failed for %s: %s", p.name, e)
 
+        if api_error is None and self._due(self._hardware_due, p, now, HARDWARE_REFRESH):
+            await self._check_hardware(p, st)
+        if summary is not None:
+            last_gravity = (summary.get("gravity") or {}).get("last_update")
+            if last_gravity != self._lists_gravity.get(p.id):
+                self._lists_due.pop(p.id, None)  # gravity has run since, so its results are new
+            if self._due(self._lists_due, p, now, SLOW_REFRESH):
+                await self._check_lists(p, st)
+                self._lists_gravity[p.id] = last_gravity
+
         if api_error is None and now >= self._slow_due.get(p.id, 0):
             await self._slow_refresh(p, st)
             self._slow_due[p.id] = now + SLOW_REFRESH
@@ -275,8 +294,14 @@ class Monitor:
 
         await self._evaluate(p, now, api_error, r4, r6, summary, blocking)
         rec_ms = await self._check_resolver(p, now, r4)
-        self.alerts.store.record_check(
-            p.id, int(now), api_error is None and r4.ok, r4.ms if r4.ok else None, rec_ms
+        up = api_error is None and r4.ok
+        planned = self.alerts.maintenance.active(p.id)
+        if up or not planned:  # downtime during maintenance is planned, so it isn't counted
+            self.alerts.store.record_check(p.id, int(now), up, r4.ms if r4.ok else None, rec_ms)
+        self.alerts.maintenance.observe(
+            p.id, p.name, down=not up,
+            healthy=up and (r6 is None or r6.ok) and st["blocking"] == "enabled"
+            and (st["resolver"]["recursion"] or {}).get("ok") is not False,
         )
 
     def _due(self, due: dict[str, float], p: Pihole, now: float, interval: int) -> bool:
@@ -325,6 +350,76 @@ class Monitor:
                 priority=DEFAULT, recovered_detail="DNSSEC validation is working again",
             )
         return rec_ms
+
+    async def _check_hardware(self, p: Pihole, st: dict[str, Any]) -> None:
+        try:
+            hw = hardware.readings(*await asyncio.gather(p.system(), p.sensors(), p.messages()))
+        except PiholeError as e:
+            log.info("system readings failed for %s: %s", p.name, e)
+            return
+        st["hardware"] = hw
+        limit, temp, key = self.settings.cpu_temp_max, hw["temp"], f"{p.id}:temp"
+        hot = None
+        if temp is not None:  # with the check turned off, an alert that's still active clears
+            hot = limit > 0 and temp >= (limit - HOT_MARGIN if key in self.alerts.active else limit)
+        hw["hot"] = bool(hot)
+        await self.alerts.observe(
+            key, hot, pihole=p.id,
+            title=f"{p.name} is running hot",
+            detail=f"Its CPU has been at {limit} °C or more for {HOT_FOR // 60} min (now {temp} °C). "
+            "Check its fan, case and airflow.",
+            priority=DEFAULT, after_seconds=HOT_FOR, recovered_detail=f"Its CPU is down to {temp} °C",
+        )
+        await self.alerts.observe(
+            f"{p.id}:disk", hw["disk_warning"] is not None, pihole=p.id,
+            title=f"{p.name} disk is nearly full",
+            detail=f"{hw['disk_warning']}. Once you've freed some space, delete the message under "
+            "Tools > Pi-hole diagnosis in its web interface to clear this.",
+            priority=DEFAULT, recovered_detail="Pi-hole's disk warning is gone",
+        )
+
+    async def _check_lists(self, p: Pihole, st: dict[str, Any]) -> None:
+        try:
+            st["lists"] = found = adlists.check(await p.lists())
+        except PiholeError as e:
+            log.info("adlist check failed for %s: %s", p.name, e)
+            return
+        dead = [x for x in found["problems"] if x["problem"] != "cached"]
+        cached = [x for x in found["problems"] if x["problem"] == "cached"]
+        await self.alerts.observe(
+            f"{p.id}:lists", bool(dead), pihole=p.id,
+            title=f"{p.name} has an adlist that isn't working",
+            detail="; ".join(
+                f"{x['name']}: " + ("couldn't be downloaded and there's no earlier copy" if x["problem"] == "unavailable"
+                                    else "has no domains in it") for x in dead
+            ) + ". Check the address, then update gravity.",
+            priority=DEFAULT, recovered_detail="All its adlists have domains again",
+        )
+        await self.alerts.observe(
+            f"{p.id}:lists-cached", bool(cached), pihole=p.id,
+            title=f"{p.name} couldn't download an adlist",
+            detail=f"{'; '.join(x['name'] for x in cached)}. It's still blocking from the last copy, "
+            "which won't get updates until the download works.",
+            priority=LOW, recovered_detail="All its adlists downloaded",
+        )
+
+    async def _compare_gravity(self) -> None:
+        """The two Pi-holes have the same adlists, so their blocked-domain counts should be close."""
+        limit = self.settings.gravity_gap_percent
+        a, b = (self.status[p.id] for p in self.piholes)
+        counts = [(st["gravity"] or {}).get("domains_being_blocked") if st["api"]["ok"] else None for st in (a, b)]
+        gap = adlists.count_gap(*counts)
+        if gap is None or any(self.alerts.maintenance.active(p.id) for p in self.piholes):
+            return
+        fewer = (a, b)[counts[0] > counts[1]]
+        await self.alerts.observe(
+            "gravity:gap", 0 < limit < gap, pihole=None,
+            title="Pi-holes block different numbers of domains",
+            detail=f"{a['name']} has {counts[0]:,} and {b['name']} has {counts[1]:,}. "
+            f"The last gravity run on {fewer['name']} may have gone wrong; try updating gravity there.",
+            priority=DEFAULT, after_seconds=self.settings.drift_grace,
+            recovered_detail="Their blocked-domain counts are close again",
+        )
 
     async def _slow_refresh(self, p: Pihole, st: dict[str, Any]) -> None:
         try:

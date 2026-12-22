@@ -115,6 +115,16 @@ class Pihole:
     async def interfaces(self) -> list[dict[str, Any]]:
         return (await self._request("GET", "/network/interfaces"))["interfaces"]
 
+    async def system(self) -> dict[str, Any]:
+        return (await self._request("GET", "/info/system"))["system"]
+
+    async def sensors(self) -> dict[str, Any]:
+        return (await self._request("GET", "/info/sensors"))["sensors"]
+
+    async def messages(self) -> list[dict[str, Any]]:
+        """Pi-hole's own diagnosis messages, e.g. a disk that's nearly full."""
+        return (await self._request("GET", "/info/messages"))["messages"]
+
     async def upstreams(self) -> list[dict[str, Any]]:
         return (await self._request("GET", "/stats/upstreams"))["upstreams"]
 

@@ -69,6 +69,10 @@ class FakePihole:
         ]
         # What each adlist holds after gravity, by (type, address): plain domains or ||abp^ entries.
         self.gravity: dict[tuple[str, str], list[str]] = {}
+        self.blocked_domains = 100000
+        self.cpu_temp: float | None = 48.0
+        self.sensors: list[dict[str, Any]] = []
+        self.messages: list[dict[str, Any]] = []  # Pi-hole diagnosis
         self.config: dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
         self.calls: list[tuple[str, str]] = []
         self.restarts = 0  # FTL restarts caused by local DNS / CNAME changes
@@ -95,10 +99,11 @@ class FakePihole:
             "groups": self.group_ids(list(groups)), "enabled": enabled, "id": self._id(),
         }
 
-    def add_list(self, type_, address, comment=None, groups=("Default",), enabled=True) -> None:
+    def add_list(self, type_, address, comment=None, groups=("Default",), enabled=True, status=1, number=100) -> None:
         self.lists[(type_, address)] = {
             "address": address, "type": type_, "comment": comment,
             "groups": self.group_ids(list(groups)), "enabled": enabled, "id": self._id(),
+            "status": status, "number": number, "abp_entries": 0,
         }
 
     def add_client(self, client, comment=None, groups=("Default",)) -> None:
@@ -124,7 +129,7 @@ class FakePihole:
             return httpx.Response(200, json={
                 "queries": {"total": 1000, "blocked": 250, "percent_blocked": 25.0, "cached": 400, "forwarded": 350},
                 "clients": {"active": 12, "total": 20},
-                "gravity": {"domains_being_blocked": 100000, "last_update": self.gravity_last_update},
+                "gravity": {"domains_being_blocked": self.blocked_domains, "last_update": self.gravity_last_update},
             })
         if head == "stats" and parts[1] == "upstreams":
             return httpx.Response(200, json={"upstreams": self.upstreams, "forwarded_queries": 350, "total_queries": 1000})
@@ -141,6 +146,17 @@ class FakePihole:
         if head == "info" and parts[1] == "version":
             v = {"local": {"version": "v6.5"}, "remote": {"version": "v6.5"}}
             return httpx.Response(200, json={"version": {"core": v, "web": v, "ftl": v}})
+        if head == "info" and parts[1] == "system":
+            return httpx.Response(200, json={"system": {
+                "uptime": 3984449,
+                "memory": {"ram": {"total": 8255792, "free": 3772976, "used": 405840, "available": 7582752, "%used": 4.9158}},
+                "cpu": {"nprocs": 4, "%cpu": 0.375, "load": {"raw": [0.03, 0.06, 0.02], "percent": [0.75, 1.5, 0.5]}},
+            }})
+        if head == "info" and parts[1] == "sensors":
+            return httpx.Response(200, json={"sensors": {
+                "list": self.sensors, "cpu_temp": self.cpu_temp, "hot_limit": 60, "unit": "C"}})
+        if head == "info" and parts[1] == "messages":
+            return httpx.Response(200, json={"messages": self.messages})
         if head == "network" and parts[1] == "devices":
             return httpx.Response(200, json={"devices": self.devices})
         if head == "network" and parts[1] == "interfaces":
