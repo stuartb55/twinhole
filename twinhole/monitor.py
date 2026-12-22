@@ -360,8 +360,8 @@ class Monitor:
         st["hardware"] = hw
         limit, temp, key = self.settings.cpu_temp_max, hw["temp"], f"{p.id}:temp"
         hot = None
-        if limit > 0 and temp is not None:
-            hot = temp >= (limit - HOT_MARGIN if key in self.alerts.active else limit)
+        if temp is not None:  # with the check turned off, an alert that's still active clears
+            hot = limit > 0 and temp >= (limit - HOT_MARGIN if key in self.alerts.active else limit)
         hw["hot"] = bool(hot)
         await self.alerts.observe(
             key, hot, pihole=p.id,
@@ -409,11 +409,11 @@ class Monitor:
         a, b = (self.status[p.id] for p in self.piholes)
         counts = [(st["gravity"] or {}).get("domains_being_blocked") if st["api"]["ok"] else None for st in (a, b)]
         gap = adlists.count_gap(*counts)
-        if limit <= 0 or gap is None or any(self.alerts.maintenance.active(p.id) for p in self.piholes):
+        if gap is None or any(self.alerts.maintenance.active(p.id) for p in self.piholes):
             return
         fewer = (a, b)[counts[0] > counts[1]]
         await self.alerts.observe(
-            "gravity:gap", gap > limit, pihole=None,
+            "gravity:gap", 0 < limit < gap, pihole=None,
             title="Pi-holes block different numbers of domains",
             detail=f"{a['name']} has {counts[0]:,} and {b['name']} has {counts[1]:,}. "
             f"The last gravity run on {fewer['name']} may have gone wrong; try updating gravity there.",
