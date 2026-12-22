@@ -220,7 +220,8 @@ window.addEventListener("hashchange", go);
 // ---------- overview -------------------------------------------------------------
 
 // What's wrong with a Pi-hole, in a few words each, worst first. Empty when it's healthy.
-const ALERT_REASONS = { gravity: "blocklists are stale", update: null, api: null, dns4: null, dns6: null, blocking: null, recursion: null, dnssec: null };
+const ALERT_REASONS = { gravity: "blocklists are stale", update: null, api: null, dns4: null, dns6: null, blocking: null, recursion: null, dnssec: null,
+  temp: "running hot", disk: "disk nearly full", lists: "an adlist isn't working", "lists-cached": "an adlist couldn't be downloaded" };
 function health(p) {
   if (p.api.ok === null) return ["unknown", "Checking…", []];
   const r = p.resolver || {};
@@ -236,6 +237,7 @@ function health(p) {
     const reason = kind in ALERT_REASONS ? ALERT_REASONS[kind] : a.title.replace(p.name, "").trim();
     if (reason && !warn.includes(reason)) warn.push(reason);
   }
+  if (p.maintenance) return ["unknown", "Maintenance", [...bad, ...warn]];
   if (bad.length) return ["bad", "Not working", [...bad, ...warn]];
   if (warn.length) return ["warn", "Needs attention", warn];
   return ["ok", "Healthy", []];
@@ -344,11 +346,66 @@ function resolverVersionCell(p, other) {
   return `${versionText(v.name ? `${v.name} ${v.version}` : v.version, v.version, other?.resolver?.version?.version, v.update)}${update} <span class="muted mono">${esc(v.server)}</span>`;
 }
 
+function gravityCell(p) {
+  const g = p.gravity || {};
+  if (!g.last_update) return "–";
+  const stale = (state.status.now - g.last_update) / 86400 > 8;
+  return `<span class="dot ${stale ? "warn" : "ok"}"></span>updated ${fmt.ago(g.last_update)} · ${fmt.num(g.domains_being_blocked)} domains`;
+}
+
+const LIST_PROBLEMS = {
+  unavailable: "couldn't be downloaded, and there's no earlier copy",
+  empty: "has no domains in it",
+  cached: "couldn't be downloaded, so it's using the last copy",
+};
+function adlistsCell(p) {
+  const l = p.lists;
+  if (!l) return `<span class="muted">not checked yet</span>`;
+  if (!l.enabled) return `<span class="muted">none enabled</span>`;
+  if (!l.problems.length) return `<span class="dot ok"></span>${l.enabled} enabled, all working`;
+  return `<span class="dot warn"></span>${l.problems.length} of ${l.enabled} need${l.problems.length === 1 ? "s" : ""} a look
+    <ul class="list-problems">${l.problems.map((x) => `<li><span title="${esc(x.address)}">${esc(x.name)}</span> <span class="muted">${LIST_PROBLEMS[x.problem]}</span></li>`).join("")}</ul>`;
+}
+
+function hardwareCell(p) {
+  const h = p.hardware;
+  if (!h) return `<span class="muted">not read yet</span>`;
+  const parts = [
+    h.temp != null && `<span class="${h.hot ? "warn-text" : ""}">${Math.round(h.temp)} °C</span>`,
+    h.load_pct != null && `<span title="5-minute average; 100% means every CPU core is busy">load ${Math.round(h.load_pct)}%</span>`,
+    h.memory_pct != null && `memory ${Math.round(h.memory_pct)}%`,
+    h.uptime != null && `up ${duration(h.uptime)}`,
+  ].filter(Boolean);
+  const disk = h.disk_warning ? `<br><span class="warn-text">${esc(h.disk_warning)}</span>` : "";
+  return `<span class="dot ${h.hot || h.disk_warning ? "warn" : "ok"}"></span>${parts.join(" · ")}${disk}`;
+}
+
+// Silence a Pi-hole's alerts while you work on it, or show how long is left.
+function maintenanceRow(p) {
+  const off = writesOff() ? "disabled title='Read-only mode'" : "";
+  const btn = (v, label) => `<button class="btn small" data-maint="${v}" data-role="${esc(p.role)}" ${off}>${label}</button>`;
+  const m = p.maintenance;
+  if (!m) {
+    return `<div class="maint"><span class="muted" title="Silences this Pi-hole's alerts while you update or restart it, and leaves the downtime out of its uptime">Maintenance</span>
+      ${btn("30", "30 min")}${btn("60", "1 hour")}${btn("open", "Until I end it")}</div>`;
+  }
+  return `<div class="maint on"><span><b>Alerts silenced</b> ${m.until ? `for <span data-until="${m.until}">${countdown(remaining(m.until))}</span>, or until it's been back up for 5 min` : `since ${fmt.dateTime(m.since)}, until you end it`}</span>
+    ${btn("off", "End maintenance")}</div>`;
+}
+
+async function setMaintenance(v, target) {
+  const body = v === "off" ? { target, on: false } : v === "open" ? { target } : { target, minutes: Number(v) };
+  const name = piholes().find((p) => p.role === target)?.name || target;
+  try {
+    await api("/api/actions/maintenance", { body });
+    toast(v === "off" ? `Maintenance ended on ${name}` : `Alerts for ${name} are silenced`);
+  } catch (err) { toast(err.message, true); }
+  forceTick();
+}
+
 function piholeCard(p, other) {
   const [level, label, reasons] = health(p);
   const s = p.summary || {};
-  const g = p.gravity || {};
-  const gAge = g.last_update ? (state.status.now - g.last_update) / 86400 : null;
   return `
   <section class="card pihole-card" id="card-${esc(p.role)}" style="--c:${p.role === "secondary" ? "var(--c-sec)" : "var(--c-main)"}">
     <div class="title">
@@ -374,10 +431,13 @@ function piholeCard(p, other) {
       <dt>DNSSEC</dt><dd>${dnssecCell(p)}</dd>
       <dt>Cache</dt><dd>${cacheCell(p)}</dd>
       <dt>Blocking</dt><dd>${blockingCell(p)}</dd>
-      <dt>Gravity</dt><dd>${gAge == null ? "–" : `<span class="dot ${gAge > 8 ? "warn" : "ok"}"></span>updated ${fmt.ago(g.last_update)} · ${fmt.num(g.domains_being_blocked)} domains`}</dd>
+      <dt>Gravity</dt><dd>${gravityCell(p)}</dd>
+      <dt>Adlists</dt><dd>${adlistsCell(p)}</dd>
+      <dt>Hardware</dt><dd>${hardwareCell(p)}</dd>
       <dt>Versions</dt><dd>${versionsCell(p, other)}</dd>
       <dt>Resolver</dt><dd>${resolverVersionCell(p, other)}</dd>
     </dl>
+    ${maintenanceRow(p)}
   </section>`;
 }
 
@@ -398,7 +458,7 @@ function statusStrip(s) {
   const off = writesOff() ? "disabled title='Read-only mode'" : "";
   const who = s.piholes.map((p) => {
     const [level, label, reasons] = health(p);
-    return `<a class="who" href="#card-${esc(p.role)}" data-jump="card-${esc(p.role)}"><span class="dot ${level}"></span><b>${esc(p.name)}</b> <span class="${level === "ok" || level === "unknown" ? "muted" : `${level}-text`}">${esc(reasons[0] ? (reasons.length > 1 ? `${reasons[0]} +${reasons.length - 1}` : reasons[0]) : label)}</span></a>`;
+    return `<a class="who" href="#card-${esc(p.role)}" data-jump="card-${esc(p.role)}"><span class="dot ${level}"></span><b>${esc(p.name)}</b> <span class="${level === "ok" || level === "unknown" ? "muted" : `${level}-text`}">${p.maintenance ? "maintenance" + (reasons.length ? ": " : "") : ""}${esc(p.maintenance && !reasons.length ? "" : reasons[0] ? (reasons.length > 1 ? `${reasons[0]} +${reasons.length - 1}` : reasons[0]) : label)}</span></a>`;
   }).join("");
   const paused = s.piholes.filter((p) => p.blocking && p.blocking !== "enabled");
   const left = Math.max(0, ...paused.map((p) => remaining(p.blocking_until)));
@@ -496,6 +556,8 @@ async function overview(el) {
   el.onclick = (e) => {
     const b = e.target.closest("[data-block]");
     if (b) { b.disabled = true; return setBlocking(b.dataset.block, "both"); }
+    const mt = e.target.closest("[data-maint]");
+    if (mt) { mt.disabled = true; return setMaintenance(mt.dataset.maint, mt.dataset.role); }
     const j = e.target.closest("[data-jump]");
     if (j) { e.preventDefault(); document.getElementById(j.dataset.jump)?.scrollIntoView({ behavior: "smooth" }); }
   };
