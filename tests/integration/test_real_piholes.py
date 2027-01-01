@@ -1,4 +1,4 @@
-"""Runs against two real, throwaway Pi-hole v6 containers.
+"""Runs against two real, throwaway Pi-hole containers.
 
     scripts/test-piholes.sh up
     uv run pytest -m integration
@@ -165,7 +165,7 @@ async def test_monitor_and_history_against_real_piholes(piholes, settings, tmp_p
         assert st["api"]["ok"], st
         assert st["dns"]["v4"]["ok"], st["dns"]
         assert st["dns"]["v6"] is None  # 127.0.0.1 isn't on the container's interfaces
-        assert st["versions"]["ftl"]["local"].startswith("v6")
+        assert st["versions"]["ftl"]["local"]  # "v6.9.1", or "vDev-…" on a beta
         assert st["blocking"] == "enabled"
 
     h = History(settings, piholes, store)

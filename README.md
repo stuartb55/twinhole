@@ -188,6 +188,11 @@ won't when that looks risky. If a change would delete more than
 that looks empty, it leaves everything as it is, sends an alert, and waits for you to
 review it on the Sync page. If either Pi-hole can't be read, it does nothing.
 
+Auto-sync pauses by itself while either Pi-hole has Pi-hole v7's clustering switched on.
+A cluster copies changes both ways, so something you've just added on the secondary would
+look like a difference to remove. Monitoring, alerts, the settings check and edits made in
+twinhole carry on as usual.
+
 ### Quiet hours
 
 Between 23:00 and 08:00 (in `TZ`) twinhole sends nothing to ntfy, whatever the priority,

@@ -34,6 +34,17 @@ def test_compare_setting_only_one_side_has():
     }
 
 
+def test_v6_and_v7_forms_of_the_same_setting_match():
+    def cfg(resolver, **extra):
+        return {"dns": {"specialDomains": {"designatedResolver": resolver}, **extra}}
+
+    path = "dns.specialDomains.designatedResolver"
+    for v6, v7, same in ((True, "BLOCK", True), (False, "FORWARD", True), (True, "FORWARD", False), (False, "SYNTHESIZE", False)):
+        # v7 has no Block ESNI setting at all, so that isn't a difference either
+        assert [(r["path"], r["same"]) for r in compare(cfg(v6, blockESNI=True), cfg(v7))] == [(path, same)]
+        assert [(r["path"], r["same"]) for r in compare(cfg(v7), cfg(v6, blockESNI=False))] == [(path, same)]
+
+
 def test_ignore_list_skips_settings_and_their_children():
     a = {"dns": {"dnssec": True, "cache": {"size": 1, "optimizer": 1}}}
     b = {"dns": {"dnssec": False, "cache": {"size": 2, "optimizer": 2}}}
