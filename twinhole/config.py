@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, time
 from urllib.parse import urlparse
 
 
@@ -26,6 +27,7 @@ class Settings:
     ntfy_url: str = ""
     ntfy_topic: str = ""
     ntfy_token: str = ""
+    quiet_hours: tuple[time, time] | None = None  # local start and end; None = alerts at any time
     allow_writes: bool = False
     check_interval: int = 30
     history_interval: int = 600
@@ -99,6 +101,19 @@ def _bool(env: Mapping[str, str], key: str) -> bool:
     return env.get(key, "").strip().lower() in ("1", "true", "yes")
 
 
+def _quiet_hours(env: Mapping[str, str]) -> tuple[time, time] | None:
+    raw = env.get("QUIET_HOURS", "").strip() or "23:00-08:00"
+    if raw.lower() in ("off", "false", "no", "0"):
+        return None
+    try:
+        start, end = (datetime.strptime(part.strip(), "%H:%M").time() for part in raw.split("-"))
+    except ValueError as e:
+        raise ConfigError(f"QUIET_HOURS must look like 23:00-08:00, or be off; got {raw!r}") from e
+    if start == end:
+        raise ConfigError("QUIET_HOURS must start and end at different times")
+    return start, end
+
+
 def load(env: Mapping[str, str] = os.environ) -> Settings:
     main = _pihole(env, "main")
     secondary = _pihole(env, "secondary")
@@ -110,6 +125,7 @@ def load(env: Mapping[str, str] = os.environ) -> Settings:
         ntfy_url=env.get("NTFY_URL", "").strip().rstrip("/"),
         ntfy_topic=env.get("NTFY_TOPIC", "").strip(),
         ntfy_token=env.get("NTFY_TOKEN", "").strip(),
+        quiet_hours=_quiet_hours(env),
         allow_writes=_bool(env, "ALLOW_WRITES"),
         check_interval=_int(env, "CHECK_INTERVAL", 30),
         history_interval=_int(env, "HISTORY_INTERVAL", 600),

@@ -31,7 +31,8 @@ def settings(tmp_path) -> config.Settings:
         "PIHOLE_SECONDARY_URL": "http://192.168.1.33",
         "PIHOLE_SECONDARY_NAME": "Secondary",
     })
-    return replace(s, db_path=str(tmp_path / "twinhole.db"))
+    # No quiet hours, so tests that use the real clock pass at any time of day.
+    return replace(s, db_path=str(tmp_path / "twinhole.db"), quiet_hours=None)
 
 
 @pytest.fixture
