@@ -15,7 +15,7 @@ Pi-hole v6 instances, in a single container with a web dashboard.
 - **Alerts:** pushed to an [ntfy](https://ntfy.sh) server, with a matching
   "recovered" message. There are no repeats while a problem lasts, and active alerts
   survive restarts. [Maintenance mode](#maintenance-mode) silences one Pi-hole while you
-  work on it.
+  work on it, and nothing is sent overnight, during [quiet hours](#quiet-hours).
 - **Uptime:** twinhole keeps its own check results, so the Overview shows each
   Pi-hole's uptime over 30 days and its last outage, and History charts DNS reply
   times (cached answers and new lookups).
@@ -161,12 +161,13 @@ required.
 | `PIHOLE_MAIN_IPV6`, `PIHOLE_SECONDARY_IPV6` | `auto` | IPv6 DNS check: `auto` asks the Pi-hole for its address, `off` skips it, or give an address |
 | `NTFY_URL`, `NTFY_TOPIC` | (none) | ntfy server and topic for alerts; leave empty for no alerts |
 | `NTFY_TOKEN` | (none) | Access token, if your ntfy server needs one to publish |
+| `QUIET_HOURS` | `23:00-08:00` | When no alerts are sent, or `off`; see [quiet hours](#quiet-hours) |
 | `ALLOW_WRITES` | `false` | See [read-only mode](#read-only-mode) |
 | `AUTO_SYNC` | `false` | See [auto-sync](#auto-sync) |
 | `ALLOWED_HOSTS` | (none) | Extra names twinhole answers to, comma-separated; see [host names](#host-names) |
 | `SETTINGS_IGNORE` | (none) | Settings the [settings check](#settings-check) leaves out, comma-separated, e.g. `dns.cache.size` |
 | `HEARTBEAT_URL` | (none) | Address to call after each round of checks, so an outside monitor notices if twinhole stops; see [heartbeat](#heartbeat) |
-| `TZ` | `Europe/London` | Time zone for daily history and charts |
+| `TZ` | `Europe/London` | Time zone for quiet hours, daily history and charts |
 
 The rest (check intervals, alert thresholds, history retention) are tuning knobs
 with sensible defaults, listed at the bottom of `.env.example`. Restart the
@@ -186,6 +187,21 @@ won't when that looks risky. If a change would delete more than
 `AUTO_SYNC_MAX_DELETES` items (default 5), remove an adlist, or copy a main Pi-hole
 that looks empty, it leaves everything as it is, sends an alert, and waits for you to
 review it on the Sync page. If either Pi-hole can't be read, it does nothing.
+
+### Quiet hours
+
+Between 23:00 and 08:00 (in `TZ`) twinhole sends nothing to ntfy, whatever the priority,
+so a router update or a short outage at night doesn't wake you. It keeps checking, and the
+dashboard and event log show problems as usual. When quiet hours end:
+
+- A problem that is still there is sent then, at its usual priority, with the time it
+  started.
+- Problems that were fixed in the meantime come as one low-priority summary, which ntfy
+  shows without sound or vibration.
+
+Change the times with `QUIET_HOURS`, for example `QUIET_HOURS=22:30-07:00`, or set
+`QUIET_HOURS=off` to get alerts at any time. Alerts from a [heartbeat](#heartbeat) service
+come from that service, so set its own quiet hours there.
 
 ### Maintenance mode
 
@@ -328,6 +344,7 @@ publishes `latest`; pushing a `v*` tag publishes a versioned image
 | `twinhole/monitor.py` | 30 s health checks |
 | `twinhole/alerts.py` | Alert state machine and ntfy |
 | `twinhole/maintenance.py` | Maintenance windows |
+| `twinhole/quiet.py` | Quiet hours, and what they hold back |
 | `twinhole/hardware.py` | CPU temperature, load, memory and disk warnings |
 | `twinhole/adlists.py` | Adlist problems and the blocked-domain comparison |
 | `twinhole/history.py` | History import, backfill, daily top lists |

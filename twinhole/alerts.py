@@ -3,7 +3,8 @@
 Each condition (e.g. "192.168.1.118:dns4") is observed every cycle as bad, good or
 unknown. It fires once it has been bad for long enough, sends exactly one alert,
 and sends one "recovered" message when it next comes good. Active alerts are kept
-in SQLite so a restart neither repeats nor forgets them.
+in SQLite so a restart neither repeats nor forgets them. During quiet hours nothing is
+sent; see quiet.py.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Protocol
 import httpx
 
 from .maintenance import Maintenance
+from .quiet import QuietHours
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -25,6 +27,7 @@ log = logging.getLogger(__name__)
 URGENT, DEFAULT, LOW = 5, 3, 2
 RETRY_FOR = 24 * 3600  # keep trying a message that couldn't be sent for this long
 OUTBOX_MAX = 100
+SUMMARY_LINES = 10
 
 
 class Notifier(Protocol):
@@ -73,8 +76,10 @@ class AlertManager:
         notifier: Notifier,
         clock: Callable[[], float] = time.time,
         maintenance: Maintenance | None = None,
+        quiet: QuietHours | None = None,
     ):
         self.store = store
+        self.quiet = quiet or QuietHours(store, None)
         self.maintenance = maintenance or Maintenance(store, clock)
         self.notifier = notifier
         self.clock = clock
@@ -120,7 +125,10 @@ class AlertManager:
                 }
                 self.store.save_alert(key, int(p.since), title, detail)
                 self.store.add_event("alert", f"{title}: {detail}", pihole)
-                await self._send(title, detail, priority, ["warning"])
+                if self.quiet.now(now):
+                    self.quiet.hold(key, self.active[key])
+                else:
+                    await self._send(title, detail, priority, ["warning"])
             return
 
         self._pending.pop(key, None)
@@ -134,13 +142,16 @@ class AlertManager:
             lasted = _duration(now - alert["since"])
             message = f"{recovered_detail or 'OK again'} (was down {lasted})"
             self.store.add_event("recovered", f"Recovered - {alert['title']}: {message}", pihole)
-            await self._send(f"Recovered - {alert['title']}", message, LOW, ["white_check_mark"])
+            if key in self.quiet.alerts or self.quiet.now(now):  # never sent, or not to be sent now
+                self.quiet.add_fixed(key, alert["title"], alert["since"], now)
+            else:
+                await self._send(f"Recovered - {alert['title']}", message, LOW, ["white_check_mark"])
 
     async def _send(self, title: str, message: str, priority: int, tags: list[str]) -> None:
         unsent = _Unsent(title, message, priority, tags, self.clock())
         if self.outbox:  # ntfy was failing a moment ago: queue behind the older messages
             self._queue(unsent, "ntfy wasn't taking messages")
-            await self.flush()
+            await self._flush_outbox()
             return
         try:
             await self.notifier.send(title, message, priority, tags)
@@ -156,6 +167,24 @@ class AlertManager:
             self.store.add_event("info", f"Gave up sending alert '{dropped.title}': too many unsent messages")
 
     async def flush(self) -> None:
+        """Send what is waiting: messages ntfy didn't take, then whatever quiet hours held back."""
+        if self.quiet.now(self.clock()):
+            return
+        await self._flush_outbox()
+        while alert := self.quiet.take_alert():
+            detail = f"{alert['detail']} (since {self.quiet.clock_time(alert['since'])})"
+            await self._send(alert["title"], detail, alert["priority"], ["warning"])
+        if fixed := self.quiet.take_fixed():
+            lines = [
+                f"{f['title']}: from {self.quiet.clock_time(f['since'])}, lasted {_duration(f['until'] - f['since'])}"
+                for f in fixed[:SUMMARY_LINES]
+            ]
+            if len(fixed) > SUMMARY_LINES:
+                lines.append(f"and {len(fixed) - SUMMARY_LINES} more")
+            count = "1 problem" if len(fixed) == 1 else f"{len(fixed)} problems"
+            await self._send(f"{count} fixed during quiet hours", "\n".join(lines), LOW, ["zzz"])
+
+    async def _flush_outbox(self) -> None:
         """Try the unsent messages again, oldest first, stopping at the first that still fails."""
         now = self.clock()
         while self.outbox:

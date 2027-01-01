@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
@@ -25,6 +26,7 @@ from .history import History
 from .maintenance import Maintenance
 from .monitor import LatestRelease, Monitor, Probe, VersionQuery
 from .pihole import Pihole, PiholeError
+from .quiet import QuietHours
 from .services import Editor, GravityRunner, PlanChanged, SyncService
 from .settings_check import SettingsCheck
 from .store import DAY, Store
@@ -72,7 +74,8 @@ class Twinhole:
                 notifier = NoNotifier()
         self.notifier = notifier
         self.maintenance = Maintenance(self.store, clock)
-        self.alerts = AlertManager(self.store, notifier, clock, self.maintenance)
+        quiet = QuietHours(self.store, settings.quiet_hours, ZoneInfo(settings.tz))
+        self.alerts = AlertManager(self.store, notifier, clock, self.maintenance, quiet)
         self.heartbeat = Heartbeat(settings.heartbeat_url, settings.heartbeat_interval, clock, heartbeat_transport)
         self.monitor = Monitor(
             settings, self.piholes, self.alerts, probe, clock, version_query, latest_unbound, self.heartbeat
