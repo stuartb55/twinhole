@@ -55,6 +55,10 @@ COMPARED: list[tuple[str, str]] = [
     ("database.maxDBdays", "Query database retention (days)"),
 ]
 UNORDERED = {"dns.upstreams", "dns.revServers"}  # order makes no difference to Pi-hole
+# Settings Pi-hole v7 dropped. While one Pi-hole is still on v6, only it has them.
+REMOVED_IN_V7 = {"dns.blockESNI"}
+# Settings that were on/off in v6 and have named choices in v7: what v7 turns each into.
+RENAMED_IN_V7 = {"dns.specialDomains.designatedResolver": {True: "BLOCK", False: "FORWARD"}}
 _MISSING = object()
 
 
@@ -70,6 +74,8 @@ def _get(cfg: dict[str, Any], path: str) -> Any:
 def _norm(path: str, value: Any) -> Any:
     if isinstance(value, str):
         value = value.strip()
+    if path in RENAMED_IN_V7 and isinstance(value, bool):
+        value = RENAMED_IN_V7[path][value]
     if path in UNORDERED and isinstance(value, list):
         return sorted(value, key=str)
     return value
@@ -84,6 +90,8 @@ def compare(main: dict[str, Any], secondary: dict[str, Any], ignore: tuple[str, 
         a, b = _get(main, path), _get(secondary, path)
         if a is _MISSING and b is _MISSING:
             continue  # neither Pi-hole's version has this setting
+        if path in REMOVED_IN_V7 and (a is _MISSING or b is _MISSING):
+            continue  # one Pi-hole is on v7 and the other isn't yet
         a, b = (None if v is _MISSING else v for v in (a, b))
         rows.append({"path": path, "label": label, "main": a, "secondary": b, "same": _norm(path, a) == _norm(path, b)})
     return rows

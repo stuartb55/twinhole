@@ -110,3 +110,35 @@ async def test_the_sync_event_lists_every_item_it_changed(make_service, main_fak
     await make_service().check_drift()
     detail = store.events(5)[0]["detail"].splitlines()
     assert detail == ["Added domain ads.example (block, exact)", "Deleted domain stale.example (block, exact)"]
+
+
+async def test_pauses_while_either_pihole_is_in_a_cluster(make_service, main_fake, sec_fake, store):
+    main_fake.cluster, sec_fake.cluster = False, True
+    main_fake.add_domain("deny", "exact", "keep.example")
+    sec_fake.add_domain("deny", "exact", "keep.example")
+    sec_fake.add_domain("deny", "exact", "just-added.example")  # the cluster hasn't copied it to the main yet
+    svc = make_service()
+    await svc.check_drift()
+    await svc.check_drift()
+    assert ("deny", "exact", "just-added.example") in sec_fake.domains
+    assert svc.last["summary"] == "-1 domain"  # still compared and shown
+    assert svc.auto["cluster"] == ["Secondary"]
+    assert [e["message"] for e in store.events(5)] == ["Auto-sync paused: Secondary is in a Pi-hole cluster"]
+
+    sec_fake.cluster = False  # left the cluster, so twinhole takes over again
+    await svc.check_drift()
+    assert ("deny", "exact", "just-added.example") not in sec_fake.domains
+    assert svc.auto["cluster"] == []
+
+
+async def test_a_cluster_replaces_waiting_for_review(make_service, main_fake, sec_fake):
+    main_fake.add_domain("deny", "exact", "keep.example")
+    sec_fake.add_list("block", "https://lists.example/hosts.txt")
+    svc = make_service()
+    await svc.check_drift()
+    assert svc.auto["held"]
+    main_fake.cluster = sec_fake.cluster = True
+    await svc.check_drift()
+    assert svc.auto["held"] is None
+    assert svc.auto["cluster"] == ["Main", "Secondary"]
+    assert ("block", "https://lists.example/hosts.txt") in sec_fake.lists

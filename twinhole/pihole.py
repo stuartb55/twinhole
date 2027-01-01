@@ -185,6 +185,15 @@ class Pihole:
     async def cnames(self) -> list[str]:
         return (await self._request("GET", "/config/dns/cnameRecords"))["config"]["dns"]["cnameRecords"]
 
+    async def in_cluster(self) -> bool:
+        """Whether Pi-hole's own clustering (v7 and later) is switched on here."""
+        try:
+            return bool((await self._request("GET", "/cluster/status"))["cluster"]["enabled"])
+        except PiholeError as e:
+            if e.status == 404:
+                return False  # v6 has no clustering
+            raise
+
     # --- write ------------------------------------------------------------
 
     async def set_blocking(self, enabled: bool, timer: int | None = None) -> dict[str, Any]:

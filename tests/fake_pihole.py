@@ -75,6 +75,7 @@ class FakePihole:
         self.messages: list[dict[str, Any]] = []  # Pi-hole diagnosis
         self.config: dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
         self.calls: list[tuple[str, str]] = []
+        self.cluster: bool | None = None  # v7's clustering on or off; None is v6, which has none
         self.restarts = 0  # FTL restarts caused by local DNS / CNAME changes
 
     @property
@@ -143,6 +144,8 @@ class FakePihole:
                 self.blocking = "enabled" if body["blocking"] else "disabled"
                 self.blocking_timer = body.get("timer")
             return httpx.Response(200, json={"blocking": self.blocking, "timer": self.blocking_timer})
+        if head == "cluster" and self.cluster is not None:
+            return httpx.Response(200, json={"cluster": {"enabled": self.cluster, "running": self.cluster, "peers": []}})
         if head == "info" and parts[1] == "version":
             v = {"local": {"version": "v6.5"}, "remote": {"version": "v6.5"}}
             return httpx.Response(200, json={"version": {"core": v, "web": v, "ftl": v}})

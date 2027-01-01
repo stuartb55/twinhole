@@ -489,7 +489,7 @@ function syncCard(s, m, sec, events) {
     <section class="card" id="ov-sync">
       <div class="card-head"><h2>Sync</h2><div class="right"><a href="#sync">Review →</a></div></div>
       <p style="display:flex;gap:8px;align-items:center;margin:0 0 6px">${syncText}</p>
-      <p class="small muted" style="margin:0">${esc(sec.name)} mirrors ${esc(m.name)}${sync.auto?.enabled ? ", synced automatically" : ""}. Checked ${fmt.ago(sync.checked)}.</p>
+      <p class="small muted" style="margin:0">${esc(sec.name)} mirrors ${esc(m.name)}${sync.auto?.enabled && !sync.auto.cluster?.length ? ", synced automatically" : ""}. Checked ${fmt.ago(sync.checked)}.</p>
       <p style="display:flex;gap:8px;align-items:center;margin:10px 0 0">${settingsText(s.settings)}</p>
       <h3 style="margin-top:18px">Recent events</h3>
       ${eventsList(events.slice(0, 8))}
@@ -1206,6 +1206,7 @@ function changeDiff(c) {
 }
 
 function autoNote(auto) {
+  if (auto?.cluster?.length) return `<div class="banner warn"><b>${auto.enabled ? "Auto-sync is paused because " : ""}${esc(auto.cluster.join(" and "))} ${auto.cluster.length > 1 ? "are" : "is"} in a Pi-hole cluster.</b> The cluster copies changes both ways by itself, usually within a minute. Applying changes here before it has could delete something you just added on ${esc(state.status.piholes[1].name)}.</div>`;
   if (!auto?.enabled) return "";
   if (auto.held) return `<div class="banner warn"><b>Auto-sync is waiting for you.</b> It held these changes back because ${esc(auto.held.reason)}. Check them, then press Apply if they're right.</div>`;
   return `<p class="small muted">Auto-sync is on: changes are applied after each background check, except ones that would delete more than ${auto.max_deletes} items, remove an adlist, or copy an empty ${esc(state.status.piholes[0].name)}. Those wait for you.</p>`;

@@ -79,7 +79,8 @@ class SyncService:
         self.alerts = alerts
         self.gravity = gravity
         self._lock = asyncio.Lock()
-        self.auto = {"enabled": self.auto_enabled, "max_deletes": settings.auto_sync_max_deletes, "held": None}
+        self.auto = {"enabled": self.auto_enabled, "max_deletes": settings.auto_sync_max_deletes, "held": None,
+                     "cluster": []}
         self.last: dict[str, Any] = {
             "checked": None, "plan_id": None, "summary": None, "changes": [], "error": None, "auto": self.auto,
         }
@@ -92,7 +93,9 @@ class SyncService:
 
     async def _compute(self) -> tuple[list[Change], dict[str, int], Snapshot]:
         try:
-            (want, _), (have, group_ids) = await asyncio.gather(snapshot(self.main), snapshot(self.secondary))
+            (want, _), (have, group_ids), _ = await asyncio.gather(
+                snapshot(self.main), snapshot(self.secondary), self._check_cluster()
+            )
         except PiholeError as e:
             self.last = {**self.last, "checked": int(time.time()), "error": e.message}
             raise
@@ -107,6 +110,23 @@ class SyncService:
         }
         await self._observe_drift(changes)
         return changes, group_ids, want
+
+    async def _check_cluster(self) -> None:
+        """Note which Pi-holes are in a Pi-hole v7 cluster, which copies changes both ways itself.
+
+        Auto-sync stands down for it: a change just made on the secondary looks like drift until
+        the cluster has copied it to the main, and syncing in that moment would delete it from both.
+        """
+        pair = (self.main, self.secondary)
+        names = [p.name for p, on in zip(pair, await asyncio.gather(*(p.in_cluster() for p in pair))) if on]
+        if self.auto_enabled and bool(names) != bool(self.auto["cluster"]):
+            message = (
+                f"Auto-sync paused: {' and '.join(names)} {'are' if len(names) > 1 else 'is'} in a Pi-hole cluster"
+                if names else "Auto-sync is back on: neither Pi-hole is in a cluster now"
+            )
+            log.info(message)
+            self.store.add_event("sync", message, None)
+        self.auto["cluster"] = names
 
     async def _observe_drift(self, changes: list[Change]) -> None:
         await self.alerts.observe(
@@ -146,7 +166,8 @@ class SyncService:
         return None
 
     async def _auto_sync(self, changes: list[Change], group_ids: dict[str, int], want: Snapshot) -> None:
-        held = self.hold_reason(changes, want) if changes else None
+        clustered = bool(self.auto["cluster"])
+        held = self.hold_reason(changes, want) if changes and not clustered else None
         await self.alerts.observe(
             "sync:held", held is not None, pihole=None,
             title="Auto-sync is waiting for you",
@@ -155,7 +176,7 @@ class SyncService:
             priority=DEFAULT, recovered_detail="Nothing is waiting for review now",
         )
         self.auto["held"] = held and {"reason": held, "plan_id": plan_id(changes), "since": int(time.time())}
-        if not changes or held:
+        if not changes or held or clustered:
             return
         if self.gravity.running(self.secondary):
             log.info("auto-sync waiting for gravity to finish on %s", self.secondary.name)
