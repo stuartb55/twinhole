@@ -1,7 +1,8 @@
 #!/bin/sh
-# Throwaway, passwordless Pi-hole v6 containers for integration tests.
+# Throwaway, passwordless Pi-hole containers for integration tests.
 #   scripts/test-piholes.sh up    -> web on 127.0.0.1:18081/18082, DNS on 127.0.0.1:15301/15302
 #   scripts/test-piholes.sh down  -> removes both containers and their network
+# PIHOLE_IMAGE picks the image, e.g. PIHOLE_IMAGE=pihole/pihole:beta-v7 scripts/test-piholes.sh up
 set -eu
 DOCKER="docker --context ${DOCKER_CONTEXT:-lighter}"
 NET=twinhole-test
@@ -16,7 +17,7 @@ case "${1:-}" in
         -e TZ=Europe/London \
         -e FTLCONF_webserver_api_password= \
         -e FTLCONF_dns_listeningMode=all \
-        pihole/pihole:latest >/dev/null
+        "${PIHOLE_IMAGE:-pihole/pihole:latest}" >/dev/null
     done
     for i in 1 2; do
       n=0
